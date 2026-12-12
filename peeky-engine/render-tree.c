@@ -160,9 +160,15 @@ typedef struct {
 } SelPart;
 
 typedef struct {
+    const char *s;
+    size_t len;
+} Slice;
+
+typedef struct {
     SelPart *parts;
     int n;
     int spec;
+    Slice req_tag, req_id, req_class;
 } SelComplex;
 
 typedef struct {
@@ -289,6 +295,8 @@ typedef struct DomNode {
     struct DomNode **kids;
     int kid_n, kid_cap;
     struct DomNode *parent;
+    const char *id_val, *class_val;
+    size_t name_len, id_len;
 } DomNode;
 
 static DomNode *node_new(int type) {
@@ -311,6 +319,12 @@ static void add_attr(DomNode *n, const char *name, const char *value) {
     }
     n->anames[n->attr_n] = xstrdup(name);
     n->avalues[n->attr_n] = xstrdup(value);
+    if (!n->id_val && !strcmp(name, "id")) {
+        n->id_val = n->avalues[n->attr_n];
+        n->id_len = strlen(n->id_val);
+    } else if (!n->class_val && !strcmp(name, "class")) {
+        n->class_val = n->avalues[n->attr_n];
+    }
     n->attr_n++;
 }
 
@@ -342,6 +356,7 @@ static DomNode *parse_element(const char *c) {
         n->ns = xstrdup("html");
         n->name = xstrndup(t1, (size_t)(s - t1));
     }
+    n->name_len = strlen(n->name);
     return n;
 }
 
@@ -406,8 +421,23 @@ static DomNode *dom_parse(void) {
 
 //selector matching
 
+static const char *sel_name_end(const char *p, const char *end) {
+    while (p < end && *p != '.' && *p != '#' && *p != '[' && *p != ':' &&
+           *p != ' ')
+        p++;
+    return p;
+}
+
+static int tag_matches_len(DomNode *e, const char *s, size_t len) {
+    return e->name_len == len && !strncasecmp(s, e->name, len);
+}
+
+static int id_matches_len(DomNode *e, const char *s, size_t len) {
+    return e->id_val && e->id_len == len && !memcmp(s, e->id_val, len);
+}
+
 static int class_has_len(DomNode *e, const char *cl, size_t n) {
-    const char *v = attr_get(e, "class");
+    const char *v = e->class_val;
     if (!v)
         return 0;
     const char *p = v;
@@ -464,22 +494,15 @@ static int match_compound_len(const char *s, size_t len, DomNode *e) {
         } else if (*p == '.') {
             p++;
             const char *st = p;
-            while (p < end && *p != '.' && *p != '#' && *p != '[' && *p != ':' &&
-                   *p != ' ')
-                p++;
+            p = sel_name_end(p, end);
             if (!class_has_len(e, st, (size_t)(p - st)))
                 return 0;
             matched = 1;
         } else if (*p == '#') {
             p++;
             const char *st = p;
-            while (p < end && *p != '.' && *p != '#' && *p != '[' && *p != ':' &&
-                   *p != ' ')
-                p++;
-            const char *id = attr_get(e, "id");
-            size_t n = (size_t)(p - st);
-            int ok = id && strlen(id) == n && !memcmp(st, id, n);
-            if (!ok)
+            p = sel_name_end(p, end);
+            if (!id_matches_len(e, st, (size_t)(p - st)))
                 return 0;
             matched = 1;
         } else if (*p == ':') {
@@ -490,9 +513,7 @@ static int match_compound_len(const char *s, size_t len, DomNode *e) {
                 is_element = 1;
             }
             const char *st = p;
-            while (p < end && *p != '.' && *p != '#' && *p != '[' && *p != ':' &&
-                   *p != ' ')
-                p++;
+            p = sel_name_end(p, end);
             size_t plen = (size_t)(p - st);
             if (plen > 0) {
                 if (pseudo_match_len(e, st, plen, is_element))
@@ -538,12 +559,8 @@ static int match_compound_len(const char *s, size_t len, DomNode *e) {
             matched = 1;
         } else if (isalpha((unsigned char)*p)) {
             const char *st = p;
-            while (p < end && *p != '.' && *p != '#' && *p != '[' && *p != ':' &&
-                   *p != ' ')
-                p++;
-            size_t tlen = (size_t)(p - st);
-            int ok = strlen(e->name) == tlen && !strncasecmp(st, e->name, tlen);
-            if (!ok)
+            p = sel_name_end(p, end);
+            if (!tag_matches_len(e, st, (size_t)(p - st)))
                 return 0;
             matched = 1;
         } else {
@@ -569,8 +586,16 @@ static int pseudo_match_len(DomNode *e, const char *pseudo, size_t len,
 }
 
 static int match_complex_compiled(SelComplex *cx, DomNode *e) {
-    if (!cx->n ||
-        !match_compound_len(cx->parts[cx->n - 1].comp, cx->parts[cx->n - 1].len, e))
+    if (!cx->n)
+        return 0;
+    if (cx->req_tag.s && !tag_matches_len(e, cx->req_tag.s, cx->req_tag.len))
+        return 0;
+    if (cx->req_id.s && !id_matches_len(e, cx->req_id.s, cx->req_id.len))
+        return 0;
+    if (cx->req_class.s &&
+        !class_has_len(e, cx->req_class.s, cx->req_class.len))
+        return 0;
+    if (!match_compound_len(cx->parts[cx->n - 1].comp, cx->parts[cx->n - 1].len, e))
         return 0;
     int pi = cx->n - 2;
     DomNode *cur = e;
@@ -658,11 +683,38 @@ static void compile_selector(char *selector, CompiledSelector *out) {
                     spec += 10;
             }
         }
+        SelComplex cx = {0};
+        cx.parts = parts;
+        cx.n = np;
+        cx.spec = spec;
+        if (np > 0) {
+            const char *s = parts[np - 1].comp;
+            size_t slen = parts[np - 1].len;
+            if (slen && (isalpha((unsigned char)*s) || *s == '*')) {
+                size_t j = (size_t)(sel_name_end(s, s + slen) - s);
+                if (!(j == 1 && s[0] == '*'))
+                    cx.req_tag = (Slice){s, j};
+            }
+            int bdepth = 0;
+            for (size_t j = 0; j < slen; j++) {
+                char c = s[j];
+                if (c == '[') bdepth++;
+                else if (c == ']' && bdepth) bdepth--;
+                else if (!bdepth && (c == '.' || c == '#')) {
+                    size_t st = j + 1;
+                    size_t k = (size_t)(sel_name_end(s + st, s + slen) - s);
+                    if (k > st) {
+                        if (c == '.' && !cx.req_class.s)
+                            cx.req_class = (Slice){s + st, k - st};
+                        if (c == '#' && !cx.req_id.s)
+                            cx.req_id = (Slice){s + st, k - st};
+                    }
+                    j = k - 1;
+                }
+            }
+        }
         GROW(out->complexes, out->n, cap);
-        out->complexes[out->n].parts = parts;
-        out->complexes[out->n].n = np;
-        out->complexes[out->n].spec = spec;
-        out->n++;
+        out->complexes[out->n++] = cx;
         if (*p == ',')
             p++;
     }
@@ -1000,6 +1052,7 @@ static void collect_cands(DomNode *e) {
 
 typedef struct {
     char *prop, *val;
+    int borrowed;
 } Pair;
 
 typedef struct {
@@ -1007,17 +1060,38 @@ typedef struct {
     int n, cap;
 } Map;
 
+static void pair_free(Pair *p) {
+    if (!p->borrowed) {
+        free(p->prop);
+        free(p->val);
+    }
+}
+
+static void pair_set_owned(Pair *p, char *owned_val) {
+    if (p->borrowed)
+        p->prop = xstrdup(p->prop);
+    else
+        free(p->val);
+    p->val = owned_val;
+    p->borrowed = 0;
+}
+
+static void map_append(Map *m, const char *prop, const char *val, int borrowed) {
+    GROW(m->p, m->n, m->cap);
+    m->p[m->n++] = (Pair){
+        borrowed ? (char *)prop : xstrdup(prop),
+        borrowed ? (char *)val : xstrdup(val),
+        borrowed,
+    };
+}
+
 static void map_set(Map *m, const char *prop, const char *val) {
     for (int i = 0; i < m->n; i++)
         if (!strcmp(m->p[i].prop, prop)) {
-            free(m->p[i].val);
-            m->p[i].val = xstrdup(val);
+            pair_set_owned(&m->p[i], xstrdup(val));
             return;
         }
-    GROW(m->p, m->n, m->cap);
-    m->p[m->n].prop = xstrdup(prop);
-    m->p[m->n].val = xstrdup(val);
-    m->n++;
+    map_append(m, prop, val, 0);
 }
 
 static const char *map_get(Map *m, const char *prop) {
@@ -1028,11 +1102,13 @@ static const char *map_get(Map *m, const char *prop) {
 }
 
 static void map_free(Map *m) {
-    for (int i = 0; i < m->n; i++) {
-        free(m->p[i].prop);
-        free(m->p[i].val);
-    }
+    for (int i = 0; i < m->n; i++)
+        pair_free(&m->p[i]);
     free(m->p);
+}
+
+static int is_custom_prop(const char *prop) {
+    return prop[0] == '-' && prop[1] == '-';
 }
 
 static int is_inherited(const char *prop);
@@ -1109,29 +1185,25 @@ static char *substitute_vars(const char *src, Map *cm, int depth) {
 }
 
 static void substitute_map(Map *out, Map *parent) {
-    Map result = {0};
     for (int i = 0; i < out->n; i++) {
         const char *prop = out->p[i].prop;
-        const char *val = out->p[i].val;
-        if (prop[0] == '-' && prop[1] == '-') {
-            map_set(&result, prop, val); //custom props stay raw
+        if (is_custom_prop(prop))
+            continue; //custom props stay raw
+        if (!strstr(out->p[i].val, "var("))
+            continue; //nothing to substitute; borrowed stays borrowed
+        char *sub = substitute_vars(out->p[i].val, out, 0);
+        const char *inh = NULL;
+        if (!sub && is_inherited(prop) && parent)
+            inh = map_get(parent, prop);
+        if (sub || inh) {
+            pair_set_owned(&out->p[i], sub ? sub : xstrdup(inh));
             continue;
         }
-        char *sub = substitute_vars(val, out, 0);
-        if (!sub) {
-            //your shi is cooked vro, time to go back to old values vro
-            if (is_inherited(prop) && parent) {
-                const char *inh = map_get(parent, prop);
-                if (inh)
-                    map_set(&result, prop, inh);
-            }
-            continue;
-        }
-        map_set(&result, prop, sub);
-        free(sub);
+        pair_free(&out->p[i]);
+        memmove(&out->p[i], &out->p[i + 1], sizeof(Pair) * (size_t)(out->n - i - 1));
+        out->n--;
+        i--;
     }
-    map_free(out);
-    *out = result;
 }
 
 static const char *INHERITED[] = {
@@ -1142,7 +1214,7 @@ static const char *INHERITED[] = {
     "quotes",         "text-size-adjust", NULL};
 
 static int is_inherited(const char *prop) {
-    if (prop[0] == '-' && prop[1] == '-')
+    if (is_custom_prop(prop))
         return 1; //custom properties inherit down the tree
     for (int i = 0; INHERITED[i]; i++)
         if (!strcmp(INHERITED[i], prop))
@@ -1151,10 +1223,17 @@ static int is_inherited(const char *prop) {
 }
 
 static void compute_style(DomNode *e, Map *parent, Map *out) {
-    if (parent)
-        for (int i = 0; i < parent->n; i++)
-            if (is_inherited(parent->p[i].prop))
-                map_set(out, parent->p[i].prop, parent->p[i].val);
+    if (parent) {
+        if (parent->n > out->cap) {
+            out->cap = parent->n + 16;
+            out->p = xrealloc(out->p, (size_t)out->cap * sizeof *out->p);
+        }
+        for (int i = 0; i < parent->n; i++) {
+            const char *prop = parent->p[i].prop;
+            if (is_inherited(prop))
+                map_append(out, prop, parent->p[i].val, 1);
+        }
+    }
     const char *bgcolor = attr_get(e, "bgcolor");
     if (bgcolor) map_set(out, "background-color", bgcolor);
     const char *color = attr_get(e, "color");
@@ -1255,22 +1334,28 @@ static void render_node(DomNode *n, int depth, Map *parent_style) {
         return;
     }
 
-    indent(depth);
-    if (!strcmp(n->ns, "svg"))
-        printf("<svg %s>\n", n->name);
-    else if (!strcmp(n->ns, "math"))
-        printf("<math %s>\n", n->name);
-    else
-        printf("<%s>\n", n->name);
+    int is_contents = disp && !strcmp(disp, "contents");
+    if (!is_contents) {
+        indent(depth);
+        if (!strcmp(n->ns, "svg"))
+            printf("<svg %s>\n", n->name);
+        else if (!strcmp(n->ns, "math"))
+            printf("<math %s>\n", n->name);
+        else
+            printf("<%s>\n", n->name);
 
-    for (int i = 0; i < style.n; i++) {
-        indent(depth + 1);
-        printf("%s: ", style.p[i].prop);
-        print_esc(style.p[i].val);
-        putchar('\n');
+        for (int i = 0; i < style.n; i++) {
+            if (is_custom_prop(style.p[i].prop))
+                continue;
+            indent(depth + 1);
+            printf("%s: ", style.p[i].prop);
+            print_esc(style.p[i].val);
+            putchar('\n');
+        }
     }
+    int child_depth = is_contents ? depth : depth + 1;
     for (int i = 0; i < n->kid_n; i++)
-        render_node(n->kids[i], depth + 1, &style);
+        render_node(n->kids[i], child_depth, &style);
     map_free(&style);
 }
 

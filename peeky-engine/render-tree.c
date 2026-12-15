@@ -1309,7 +1309,30 @@ static int all_ws(const char *s) {
     return 1;
 }
 
+// Like I dont even need to do this progress thing, but Im too lazy to write the code for something actually useful
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
+static long prog_done, prog_total;
+static long count_dom(const DomNode *n) {
+    long c = 1;
+    for (int i = 0; i < n->kid_n; i++) c += count_dom(n->kids[i]);
+    return c;
+}
+
 static void render_node(DomNode *n, int depth, Map *parent_style) {
+    prog_done++;
+    progress_at(prog_done, prog_total);
     if (n->type == D_TEXT) {
         if (!all_ws(n->text)) {
             indent(depth);
@@ -1319,18 +1342,25 @@ static void render_node(DomNode *n, int depth, Map *parent_style) {
         }
         return;
     }
-    if (name_in(n->name, NON_RENDERING))
+    if (name_in(n->name, NON_RENDERING)) {
+        prog_done += count_dom(n) - 1;
+        progress_at(prog_done, prog_total);
         return;
+    }
 
     Map style = {0};
     compute_style(n, parent_style, &style);
     const char *disp = map_get(&style, "display");
     if (disp && !strcmp(disp, "none")) {
         map_free(&style);
+        prog_done += count_dom(n) - 1;
+        progress_at(prog_done, prog_total);
         return;
     }
     if (!disp && attr_get(n, "hidden")) {
         map_free(&style);
+        prog_done += count_dom(n) - 1;
+        progress_at(prog_done, prog_total);
         return;
     }
 
@@ -1394,10 +1424,12 @@ int main(int argc, char **argv) {
     if (f != stdin)
         fclose(f);
     DomNode *doc = dom_parse();
+    for (int k = 0; k < doc->kid_n; k++) prog_total += count_dom(doc->kids[k]);
 
     puts("#render-tree");
     for (int k = 0; k < doc->kid_n; k++)
         render_node(doc->kids[k], 0, NULL);
+    progress_at(prog_total, prog_total);
 
     for (int k = 0; k < line_n; k++)
         free(lines[k].content);

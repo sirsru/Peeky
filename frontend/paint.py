@@ -1,3 +1,4 @@
+import inspect
 import io
 import locale
 import os
@@ -5,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -109,24 +111,97 @@ def set_verbose(v):
     VERBOSE = v
 
 
-def _run_stage(prog, stdin_data=None, args=None):
+def _run_stage(prog, stdin_data=None, args=None, on_progress=None, progress_total=None):
     cmd = [os.path.join(PIPELINE_DIR, prog)] + (args or [])
     log_verbose(f"Running stage: {prog} {' '.join(args or [])}")
-    try:
-        r = subprocess.run(cmd, input=stdin_data, capture_output=True, timeout=30)
+
+    # why am I even using python atp TwT
+    def log_result(stdout_b, stderr_b, returncode):
         if VERBOSE:
-            if prog in ("tokenize", "tree", "cssom", "render-tree", "layout"):
-                log_verbose(f"Stage {prog} stdout ({len(r.stdout)} bytes):\n{r.stdout.decode()[:5000]}")
+            if prog in ("tokenize", "tree", "cssom", "render-tree", "layout"):  
+                log_verbose(f"Stage {prog} stdout ({len(stdout_b)} bytes):\n{stdout_b.decode()[:5000]}")
             else:
-                log_verbose(f"Stage {prog} stdout ({len(r.stdout)} bytes): <binary>")
-            if r.stderr:
-                log_verbose(f"Stage {prog} stderr:\n{r.stderr.decode()}")
-        if r.returncode != 0:
-            log_error(f"Stage {prog} failed (exit {r.returncode})", None)
-            if r.stderr:
+                log_verbose(f"Stage {prog} stdout ({len(stdout_b)} bytes): <binary>")
+            if stderr_b:
+                log_verbose(f"Stage {prog} stderr:\n{stderr_b.decode('utf-8', 'replace')}")
+        if returncode != 0:
+            log_error(f"Stage {prog} failed (exit {returncode})", None)
+            if stderr_b:
                 with open(LOG_FILE, "a") as f:
-                    f.write(f"stderr:\n{r.stderr.decode()}\n")
-        return r.stdout
+                    f.write(f"stderr:\n{stderr_b.decode('utf-8', 'replace')}\n")
+
+    try:
+        if on_progress is None:
+            r = subprocess.run(cmd, input=stdin_data, capture_output=True, timeout=30)
+            log_result(r.stdout, r.stderr, r.returncode)
+            return r.stdout
+        env = dict(os.environ, PEEKY_PROGRESS="1")
+        if progress_total is not None:
+            env["PEEKY_TOTAL"] = str(progress_total)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env)
+        out_chunks, err_lines = [], []
+
+        def pump_out():
+            try:
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    out_chunks.append(chunk)
+            except Exception:
+                pass
+
+        def pump_err():
+            try:
+                for raw in proc.stderr:
+                    line = raw.decode("utf-8", "replace").rstrip("\n")
+                    if line.startswith("PROGRESS "):
+                        parts = line.split()
+                        try:
+                            done, total = int(parts[1]), int(parts[2])
+                            if total > 0:
+                                on_progress(min(1.0, max(0.0, done / total)))
+                        except (ValueError, IndexError):
+                            pass
+                    else:
+                        err_lines.append(line)
+            except Exception:
+                pass
+
+        def feed_in():
+            try:
+                if stdin_data:
+                    proc.stdin.write(stdin_data)
+                proc.stdin.close()
+            except Exception:
+                pass
+
+        threads = [threading.Thread(target=f, daemon=True)
+                   for f in (pump_out, pump_err, feed_in)]
+        for t in threads:
+            t.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+        for t in threads:
+            t.join(timeout=5)
+        for f in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
+        if timed_out:
+            log_error(f"Stage {prog} exception", subprocess.TimeoutExpired(cmd, 30))
+            return b""
+        stdout_b = b"".join(out_chunks)
+        stderr_b = ("\n".join(err_lines) + ("\n" if err_lines else "")).encode()
+        log_result(stdout_b, stderr_b, proc.returncode)
+        return stdout_b
     except Exception as e:
         log_error(f"Stage {prog} exception", e)
         return b""
@@ -153,29 +228,53 @@ def run_pipeline(html_bytes, viewport_w=80, viewport_h=24, base_dir=None, term_c
                  on_status=None, page=None):
     t0 = time.monotonic()
 
+    accepts_fraction = False
+    if on_status:
+        try:
+            params = list(inspect.signature(on_status).parameters.values())
+            accepts_fraction = (
+                any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                or sum(p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                  inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                       for p in params) >= 3)
+        except (TypeError, ValueError):
+            pass
+
+    def notify(name, elapsed=None, fraction=None):
+        if not on_status:
+            return
+        if accepts_fraction:
+            on_status(name, elapsed, fraction)
+        else:
+            on_status(name, elapsed)
+
+    def stage_prog(name):
+        if not on_status or not accepts_fraction:
+            return None
+        return lambda frac, n=name: notify(n, None, frac)
+
     def tick(name):
         nonlocal t0
-        if on_status:
-            on_status(name, time.monotonic() - t0)
+        notify(name, time.monotonic() - t0, 1.0)
         t0 = time.monotonic()
 
     try:
-        on_status("tokenize", None)
+        notify("tokenize", None, 0.0)
         #build cssom alongside tokenizing and tree building
         def cssom_stage():
             css_raw = _extract_css(html_bytes, base_dir)
-            return _run_stage("cssom", stdin_data=css_raw) if css_raw.strip() else b"#stylesheet\n"
+            return _run_stage("cssom", stdin_data=css_raw, on_progress=stage_prog("cssom")) if css_raw.strip() else b"#stylesheet\n"
         with ThreadPoolExecutor(max_workers=2) as ex:
             css_fut = ex.submit(cssom_stage)
-            on_status("cssom", None)
+            notify("cssom", None, 0.0)
             #tokenizing
-            tok = _run_stage("tokenize", stdin_data=html_bytes)
+            tok = _run_stage("tokenize", stdin_data=html_bytes, on_progress=stage_prog("tokenize"))
             tick("tokenize")
             if not tok:
                 return {}, 0, 0, []
-            on_status("tree", None)
+            notify("tree", None, 0.0)
             #tree
-            dom = _run_stage("tree", stdin_data=tok)
+            dom = _run_stage("tree", stdin_data=tok, on_progress=stage_prog("tree"), progress_total=len(tok))
             tick("tree")
             if not dom:
                 return {}, 0, 0, []
@@ -191,8 +290,8 @@ def run_pipeline(html_bytes, viewport_w=80, viewport_h=24, base_dir=None, term_c
             df.write(dom)
             dom_path = df.name
         try:
-            on_status("render-tree", None)
-            rt = _run_stage("render-tree", args=[cssom_path, dom_path])
+            notify("render-tree", None, 0.0)
+            rt = _run_stage("render-tree", args=[cssom_path, dom_path], on_progress=stage_prog("render-tree"))
         finally:
             os.unlink(cssom_path)
             os.unlink(dom_path)
@@ -205,8 +304,8 @@ def run_pipeline(html_bytes, viewport_w=80, viewport_h=24, base_dir=None, term_c
             term_cols = viewport_w // 2
         if term_rows is None:
             term_rows = viewport_h // 2
-        on_status("layout", None)
-        layout = _run_stage("layout", args=[str(browser_w), str(term_cols), str(term_rows)], stdin_data=rt)
+        notify("layout", None, 0.0)
+        layout = _run_stage("layout", args=[str(browser_w), str(term_cols), str(term_rows)], stdin_data=rt, on_progress=stage_prog("layout"))
         tick("layout")
         if not layout:
             return {}, 0, 0, []
@@ -214,11 +313,11 @@ def run_pipeline(html_bytes, viewport_w=80, viewport_h=24, base_dir=None, term_c
         if page is not None:
             page.wait_images()
         #paint
-        on_status("paint", None)
+        notify("paint", None, 0.0)
         paint_args = []
         if base_dir:
             paint_args.extend(["--base-dir", base_dir])
-        paint = _run_stage("paint", args=paint_args, stdin_data=layout)
+        paint = _run_stage("paint", args=paint_args, stdin_data=layout, on_progress=stage_prog("paint"))
         tick("paint")
         if not paint:
             return {}, 0, 0, []

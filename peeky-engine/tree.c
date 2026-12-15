@@ -2398,6 +2398,21 @@ static void print_node(const Node *n, int depth) {
     }
 }
 
+
+// log the stupid chud progress
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return; // genuinely slime me out vro
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
 //main :333333333333
 
 int main(void) {
@@ -2407,8 +2422,13 @@ int main(void) {
     char *line = NULL;
     size_t cap = 0;
     ssize_t len;
+    const char *pt_env = getenv("PEEKY_TOTAL");
+    long pt_total = pt_env ? atol(pt_env) : 0;
+    long bytes_read = 0;
 
     while ((len = getline(&line, &cap, stdin)) != -1) {
+        bytes_read += len;
+        progress_at(bytes_read, pt_total);
         if (len > 0 && line[len - 1] == '\n') line[--len] = '\0';
         if (len == 0) continue;
 
@@ -2466,6 +2486,7 @@ int main(void) {
 
     puts("#document");
     print_node(document, 0);
+    progress_at(pt_total, pt_total);
 
     free(line);
     free(ptc);

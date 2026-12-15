@@ -73,7 +73,7 @@ BLINK_GAP = (2.6, 5.2)
 DOUBLE_BLINK_P = 0.18
 
 P_TEXT, P_ACCENT, P_PANEL, P_MUTED = 1, 2, 3, 4
-P_TAB_ACTIVE, P_TAB_INACTIVE = 5, 6
+P_TAB_ACTIVE, P_TAB_INACTIVE, P_INV = 5, 6, 7
 
 SELECTABLES = ["search", "github", "settings"]
 
@@ -152,6 +152,7 @@ def init_colors():
     curses.init_pair(P_MUTED, curses.COLOR_WHITE, -1)
     curses.init_pair(P_TAB_ACTIVE, curses.COLOR_GREEN, -1)
     curses.init_pair(P_TAB_INACTIVE, curses.COLOR_WHITE, -1)
+    curses.init_pair(P_INV, curses.COLOR_BLACK, curses.COLOR_GREEN)
 
 
 def attr(pair, extra=0):
@@ -169,6 +170,27 @@ def put(scr, y, x, s, a):
             scr.addstr(y, x, s, a)
         except curses.error:
             pass
+
+
+def draw_status(scr, text, frac, track_a, fill_a, text_a, inv_a):
+    h, w = scr.getmaxyx()
+    if h <= 0 or w <= 0:
+        return
+    frac = min(1.0, max(0.0, frac or 0.0))
+    fill = int(round(frac * w))
+    y = h - 1
+    put(scr, y, 0, " " * w, track_a)
+    if fill:
+        put(scr, y, 0, " " * fill, fill_a)
+    x, i = 1, 0
+    while i < len(text) and x < w:
+        inv = x < fill
+        j = i
+        while j < len(text) and x + (j - i) < w and (x + (j - i) < fill) == inv:
+            j += 1
+        put(scr, y, x, text[i:j], inv_a if inv else text_a)
+        x += j - i
+        i = j
 
 
 def draw_panel(scr, px, py, panel_w, panel_h):
@@ -407,20 +429,26 @@ def navigate(stdscr, tab, q):
     stdscr.clear()
     stdscr.refresh()
 
-    state = {"name": "", "t0": 0.0}
+    state = {"name": "", "t0": 0.0, "frac": 0.0}
     SPINNER_FPS = 20.0
 
-    def status(name=None, elapsed=None):
+    def status(name=None, elapsed=None, fraction=None):
         if name is not None:
             state["name"], state["t0"] = name, time.monotonic()
+        if fraction is not None:
+            state["frac"] = fraction
+        elif elapsed is not None:
+            state["frac"] = 1.0
+        elif name is not None:
+            state["frac"] = 0.0
         now = time.monotonic()
         if elapsed is not None:
             text = f"{state['name']} {elapsed:.1f}s"
         else:
             spin = int((now - state["t0"]) * SPINNER_FPS) % len(SPINNER)
             text = f"{SPINNER[spin]} {state['name']}…"
-        put(stdscr, h - 1, 0, " " * w, attr(P_PANEL))
-        put(stdscr, h - 1, 1, text, attr(P_ACCENT, curses.A_BOLD))
+        draw_status(stdscr, text, state["frac"], attr(P_PANEL), attr(P_INV),
+                    attr(P_ACCENT, curses.A_BOLD), attr(P_INV))
         stdscr.refresh()
 
     def run_blocking(fn, *args, **kwargs):
@@ -428,9 +456,9 @@ def navigate(stdscr, tab, q):
         lock = threading.Lock()
         result = {}
 
-        def on_status(name, elapsed=None):
+        def on_status(name, elapsed=None, fraction=None):
             with lock:
-                updates.append((name, elapsed))
+                updates.append((name, elapsed, fraction))
 
         def worker():
             try:
@@ -445,15 +473,15 @@ def navigate(stdscr, tab, q):
             with lock:
                 pending = list(updates)
                 updates.clear()
-            for name, elapsed in pending:
-                status(name, elapsed)
+            for name, elapsed, fraction in pending:
+                status(name, elapsed, fraction)
             status(None, None)
             time.sleep(0.05)
         with lock:
             pending = list(updates)
             updates.clear()
-        for name, elapsed in pending:
-            status(name, elapsed)
+        for name, elapsed, fraction in pending:
+            status(name, elapsed, fraction)
         if "error" in result:
             raise result["error"]
         return result["value"]

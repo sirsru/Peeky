@@ -616,7 +616,31 @@ static void layout_block_children(LayoutBox *box, RenderNode *n,
     free(fls); free(poskids);
 }
 
+// copy pasting is fun!
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
+static long prog_done, prog_total;
+static long count_render(RenderNode *n) {
+    if (!n) return 0;
+    long c = 1;
+    for (int i = 0; i < n->kid_n; i++) c += count_render(n->kids[i]);
+    return c;
+}
+
 static LayoutBox *build_box(RenderNode *n, float x, float y, float avail_w) {
+    prog_done++;
+    progress_at(prog_done, prog_total);
     LayoutBox *box = calloc(1, sizeof(LayoutBox));
     box->node = n;
     box->children = NULL;
@@ -1069,6 +1093,7 @@ static void layout_grid(LayoutBox *box, RenderNode *n, float cx, float cy,
 
 LayoutBox *layout_tree(FILE *fp, float viewport_w, float viewport_h) {
     RenderNode *root = parse_render_tree(fp);
+    prog_total = count_render(root);
     float scale_w = viewport_w * SCALE;
     float scale_h = viewport_h * SCALE;
     g_viewport_h = scale_h;
@@ -1222,6 +1247,7 @@ int main(int argc, char **argv) {
 
     puts("#layout");
     print_layout(layout, 0, NULL);
+    progress_at(prog_total, prog_total);
     tmp_nodes_free();
 
     RenderNode *root = layout->node;

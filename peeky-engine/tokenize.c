@@ -257,6 +257,20 @@ static char *read_all(void) {
     return buf;
 }
 
+// This stupid ass solution requires this stupid chud block to be in every stupid chud file that my stupid chud self wrote
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
 int main(void) {
     char *buf = read_all();
     if (!buf) { fprintf(stderr, "out of memory\n"); return 1; }
@@ -264,6 +278,7 @@ int main(void) {
     const char *buf_end = p + g_buf_len;
 
     while (p < buf_end) {
+        progress_at((long)(p - buf), (long)g_buf_len);
         if (starts_markup(p)) {
             //comments
             if (p + 3 < buf_end && !memcmp(p, "<!--", 4)) {
@@ -358,6 +373,7 @@ int main(void) {
         p = q;
     }
 
+    progress_at((long)g_buf_len, (long)g_buf_len);
     free(buf);
     return 0;
 }

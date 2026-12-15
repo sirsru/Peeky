@@ -516,7 +516,31 @@ static int is_replaced(Box *b) {
             strcmp(b->label, "frame") == 0);
 }
 
+// guess what? Its the same code block once again!11!
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
+static long prog_done, prog_total;
+static long count_boxes(Box *n) {
+    if (!n) return 0;
+    long c = 1;
+    for (int i = 0; i < n->kid_n; i++) c += count_boxes(n->kids[i]);
+    return c;
+}
+
 static void paint_boxes(Box *b, Color inherit_fg, Color inherit_bg) {
+    prog_done++;
+    progress_at(prog_done, prog_total);
     if (b->is_text) return;
     Color bg = b->has_bg ? b->bg : inherit_bg;
     Color fg = b->has_fg ? b->fg : inherit_fg;
@@ -1068,6 +1092,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (fp != stdin) fclose(fp);
+    prog_total = count_boxes(root);
 
     fb_w = vw; if (fb_w % 2) fb_w--;
     fb_h = vh; if (fb_h % 2) fb_h--;
@@ -1081,6 +1106,7 @@ int main(int argc, char **argv) {
     build_grid();
     overlay_text(root, inherit_fg, inherit_bg);
     overlay_replaced(root);
+    progress_at(prog_total, prog_total);
 
     if (ansi) emit_ansi();
     else      emit_grid();

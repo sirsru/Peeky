@@ -114,9 +114,24 @@ static size_t skip_comment(const char *s, size_t len, size_t i) {
     return i + 2 <= len ? i + 2 : len;
 }
 
+// fuck my stupid chud life. Like I spent my weekend doing bs for this chud project nobody will use TwT like nobody will read this comment either
+static int prog_last = -1;
+static void progress_at(long done, long total) {
+    if (total <= 0) return;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    int pct = (int)(done * 100 / total);
+    if (pct == prog_last) return;
+    prog_last = pct;
+    if (!getenv("PEEKY_PROGRESS")) return;
+    fprintf(stderr, "PROGRESS %ld %ld\n", done, total);
+    fflush(stderr);
+}
+
 static void tokenize(const char *s, size_t len) {
     size_t i = 0;
     while (i < len) {
+        progress_at((long)(i * 50 / len), 100);
         char c = s[i];
         if (is_ws_ch(c)) { i++; continue; }
         if (c == '\\' && i + 1 >= len) {
@@ -476,6 +491,7 @@ static void parse_declarations(Node *parent) {
 static void parse_rules(Node *parent) {
     for (;;) {
         if (tok_i >= tok_n) return;
+        progress_at(tok_n ? 50 + (long)tok_i * 35 / tok_n : 85, 100);
         TokType ty = cur();
         if (ty == T_EOF) return;
         if (ty == T_RBRACE) { tok_i++; continue; }
@@ -507,7 +523,16 @@ static void indent(int depth) {
     for (int i = 0; i < depth * 2; i++) putchar(' ');
 }
 
+static long prog_nodes_done, prog_nodes_total;
+static long count_css_nodes(const Node *n) {
+    long c = 1;
+    for (int i = 0; i < n->kid_n; i++) c += count_css_nodes(n->kids[i]);
+    return c;
+}
+
 static void print_node(const Node *n, int depth) {
+    prog_nodes_done++;
+    progress_at(85 + (prog_nodes_total ? prog_nodes_done * 15 / prog_nodes_total : 15), 100);
     switch (n->type) {
         case N_RULE:
             indent(depth);
@@ -569,11 +594,13 @@ int main(void) {
 
     Node root = {0};
     parse_rules(&root);
+    for (int i = 0; i < root.kid_n; i++) prog_nodes_total += count_css_nodes(root.kids[i]);
 
     puts("#stylesheet");
     for (int i = 0; i < root.kid_n; i++)
         print_node(root.kids[i], 0);
 
+    progress_at(100, 100);
     free(buf);
     free(toks);
     free(root.kids);

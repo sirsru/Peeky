@@ -53,8 +53,7 @@ def pair_for(fg, bg, palette=None):
     key = (fg, bg)
     p = _PAIRS.get(key)
     if p is None:
-        if _next_pair[0] >= curses.COLOR_PAIRS:
-            fg_num, bg_num = fg, bg
+        fg_num, bg_num = fg, bg
         if palette is not None:
             for num in (fg, bg):
                 if num in palette:

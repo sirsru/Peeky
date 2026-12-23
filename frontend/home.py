@@ -17,7 +17,7 @@ import threading
 
 import fetch
 import settings
-from paint import render_to_grid, draw_grid, draw_scrollbar, log_error, set_verbose
+from paint import render_to_grid, draw_grid, log_error, set_verbose
 
 LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "log.txt")
 
@@ -515,6 +515,38 @@ def navigate(stdscr, tab, q):
     tab.size = (w, rows)
 
 
+def draw_scrollbar_raw(top, view, total, offset, x):
+    if total <= 0:
+        return
+    thumb = max(1, view * view // total)
+    pos = offset * (view - thumb) // max(1, total - view)
+    out = []
+    for i in range(view):
+        on = pos <= i < pos + thumb
+        out.append("\x1b[%d;%dH" % (top + i + 1, x + 1))
+        out.append("\x1b[38;2;0;255;0m" if on else "\x1b[38;2;128;128;128m")
+        out.append("┃" if on else "│")
+    out.append("\x1b[0m")
+    os.write(1, "".join(out).encode("utf-8", "replace"))
+
+
+def draw_footer_raw(tab, w, h, top, rows, max_s):
+    pct = 100 if max_s == 0 else int(min(100.0, tab.scroll / max_s * 100))
+    right = f"{pct}%  esc: home  r: reload  ctrl+q: quit"
+    room = max(w - len(right) - 6, 0)
+    left = (tab.title or tab.url or "")[:room]
+    out = []
+    out.append("\x1b[%d;1H\x1b[K" % (h))
+    out.append("\x1b[38;2;128;128;128m")
+    out.append(left)
+    rx = max(w - len(right) - 2, len(left) + 3) + 1
+    if rx < w:
+        out.append("\x1b[%d;%dH" % (h, rx))
+        out.append(right)
+    out.append("\x1b[0m")
+    os.write(1, "".join(out).encode("utf-8", "replace"))
+
+
 def draw_page(scr, tab, w, h):
     top, rows = TAB_STRIP_H, page_rows(h)
     if tab.mode == "error":
@@ -540,12 +572,17 @@ def draw_page(scr, tab, w, h):
     if tab.grid:
         # leave the last column for the scrollbar when one is shown
         limit = w - 1 if max_s else w
-        draw_scrollbar(scr, top, rows, total, tab.scroll, w - 1)
-        scr.refresh()                              # chrome + scrollbar to screen
-        draw_grid(scr, tab.palette, tab.grid, top, tab.scroll, rows, limit=limit)  # raw ANSI truecolor grid
+        draw_grid(scr, tab.palette, tab.grid, top, tab.scroll, rows, limit=limit)
+        draw_scrollbar_raw(top, rows, total, tab.scroll, w - 1)
+        drawn = min(rows, max(0, total - tab.scroll))
+        for ri in range(drawn, rows):
+            y = top + ri
+            if y >= h:
+                break
+            os.write(1, ("\x1b[%d;1H\x1b[K" % (y + 1)).encode("utf-8", "replace"))
+        draw_footer_raw(tab, w, h, top, rows, max_s)
     else:
-        put(scr, top + 1, 2, "render failed - see log.txt", mut())
-        scr.refresh()
+        os.write(1, ("\x1b[%d;1Hrender failed - see log.txt" % (top + 1)).encode("utf-8", "replace"))
 
 
 def prompt_line(scr, label="go: "):
@@ -587,11 +624,15 @@ def draw_home(stdscr):
     next_blink = time.monotonic() + random.uniform(*BLINK_GAP)
     shut_until = 0.0
     sel = 0
+    last_mode = None
+    last_size = None
+    last_active = None
 
     while True:
         try:
             tab = tabs[active]
             h, w = stdscr.getmaxyx()
+            size = (w, h)
             can_box, bx, by, box_w = False, 0, 0, 0
 
             if tab.mode == "home":
@@ -606,12 +647,20 @@ def draw_home(stdscr):
             else:
                 stdscr.timeout(-1)
 
-            stdscr.clear()
+            do_clear = (last_mode is None) or (last_mode != tab.mode) or (last_size != size)
+            do_refresh = do_clear or (last_active is not None and last_active != active)
+            if do_clear:
+                stdscr.clear()
+            last_mode = tab.mode
+            last_size = size
+            last_active = active
             draw_tab_strip(stdscr, tabs, active, w)
-            draw_footer(stdscr, tab, w, h)
             if tab.mode == "home":
+                draw_footer(stdscr, tab, w, h)
                 can_box, bx, by, box_w = draw_screen(stdscr, eyes_open, sel)
             else:
+                if do_refresh:
+                    stdscr.refresh()
                 draw_page(stdscr, tab, w, h)
 
             key = stdscr.getch()

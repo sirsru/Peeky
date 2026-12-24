@@ -575,6 +575,7 @@ static void paint_boxes(Box *b, Color inherit_fg, Color inherit_bg) {
 typedef struct {
     const char *glyph;
     Color fg, bg;
+    char glyph_buf[8];
 } Cell;
 
 static Cell *grid; //cols*rows
@@ -636,26 +637,62 @@ static const char *ascii_glyph(unsigned char ch) {
     return glyphs[ch];
 }
 
+static int utf8_decode(const char **p, uint32_t *cp) {
+    const unsigned char *s = (const unsigned char *)*p;
+    unsigned char lead = s[0];
+    int len = 1;
+    uint32_t code = 0;
+    if (lead <= 0x7F) {
+        code = lead;
+    } else if ((lead & 0xE0) == 0xC0) {
+        len = 2; code = lead & 0x1F;
+    } else if ((lead & 0xF0) == 0xE0) {
+        len = 3; code = lead & 0x0F;
+    } else if ((lead & 0xF8) == 0xF0) {
+        len = 4; code = lead & 0x07;
+    } else {
+        code = 0xFFFD; len = 1; // invalid leading byte
+    }
+    for (int i = 1; i < len; i++) {
+        if ((s[i] & 0xC0) != 0x80) { len = i; code = 0xFFFD; break; } // truncated or invalid
+        code = (code << 6) | (s[i] & 0x3F);
+    }
+    if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+    *cp = code;
+    *p += len;
+    return len;
+}
+
 static void place_text_ascii(Box *b, Color fg, Color bg) {
     if (!b->is_text) return;
     const char *t = b->label;
-    size_t n = strlen(t);
-    if (n == 0) return;
+    if (!*t) return;
     int cc0 = b->x / 4;
     int rr0 = b->y / 4;
-    int ncells = (b->w > 0) ? (b->w / 4) : (int)n;
-    if (ncells > (int)n) ncells = (int)n;
     if (rr0 < 0) rr0 = 0;
-    for (int i = 0; i < ncells; i++) {
-        int cc = cc0 + i;
+    int ncells = (b->w > 0) ? (b->w / 4) : (int)strlen(t);
+    int cc = cc0;
+    int placed = 0;
+    const char *tp = t;
+    while (*tp && placed < ncells) {
         if (cc < 0 || cc >= g_cols) break;
         if (rr0 >= g_rows) break;
-        unsigned char ch = (unsigned char)t[i];
-        if (ch < 32) ch = ' ';
+        uint32_t cp;
+        int len = utf8_decode(&tp, &cp);
         Cell *c = &grid[(size_t)rr0 * g_cols + cc];
-        c->glyph = ascii_glyph(ch);
         c->fg = fg;
         c->bg = bg;
+        if (cp < 32 || cp == 0x7F) {
+            c->glyph = " ";
+        } else if (cp <= 0x7F) {
+            c->glyph = ascii_glyph((unsigned char)cp);
+        } else {
+            memcpy(c->glyph_buf, tp - len, (size_t)len);
+            c->glyph_buf[len] = '\0';
+            c->glyph = c->glyph_buf;
+        }
+        cc++;
+        placed++;
     }
 }
 

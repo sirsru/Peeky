@@ -850,6 +850,8 @@ static void expand_background(const char *val) {
         char *img = xstrndup(url, (size_t)(end - url));
         add_cand(0, 0, 0, "background-image", img);
         free(img);
+    } else {
+        add_cand(0, 0, 0, "background-color", val);
     }
 }
 

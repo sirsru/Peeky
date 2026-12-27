@@ -2,8 +2,9 @@ CC ?= cc
 CFLAGS ?= -Wall -Wextra -std=gnu11 -I.
 LDLIBS = -lm
 
-SRCS = cssom.c layout.c paint.c render-tree.c tokenize.c tree.c
-PROGS = $(SRCS:.c=)
+STAGES = cssom layout paint render-tree tokenize tree
+PROGS = $(STAGES:%=bin/%)
+COMMON_SRC = $(wildcard common/*.c)
 
 all: $(PROGS)
 
@@ -32,20 +33,27 @@ OPT3 = -Ofast -march=native -mtune=native -flto
 OPT4 = -O3 -march=native -mtune=native -flto
 OPT5 = -O3 -flto
 
-%: %.c
-	@if $(CC) $(CFLAGS) $(OPT1) $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier1 (everything)"; \
-	elif $(CC) $(CFLAGS) $(OPT2) $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier2"; \
-	elif $(CC) $(CFLAGS) $(OPT3) $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier3 (-Ofast native)"; \
-	elif $(CC) $(CFLAGS) $(OPT4) $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier4 (-O3 native)"; \
-	elif $(CC) $(CFLAGS) $(OPT5) $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier5 (-O3)"; \
-	elif $(CC) $(CFLAGS) -O3 $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier6 (-O3)"; \
-	elif $(CC) $(CFLAGS) -O2 $< -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $<: tier7 (-O2)"; \
-	else $(CC) $(CFLAGS) -O0 $< -o $@.tmp $(LDLIBS) && mv $@.tmp $@ && echo "  $<: tier8 (-O0)"; fi
+$(PROGS): bin/%:
+	@mkdir -p bin
+	@srcs="$(sort $(wildcard $*/*.c $*/common/*.c)) $(COMMON_SRC)"; \
+	if $(CC) $(CFLAGS) $(OPT1) $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier1 (everything)"; \
+	elif $(CC) $(CFLAGS) $(OPT2) $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier2"; \
+	elif $(CC) $(CFLAGS) $(OPT3) $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier3 (-Ofast native)"; \
+	elif $(CC) $(CFLAGS) $(OPT4) $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier4 (-O3 native)"; \
+	elif $(CC) $(CFLAGS) $(OPT5) $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier5 (-O3)"; \
+	elif $(CC) $(CFLAGS) -O3 $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier6 (-O3)"; \
+	elif $(CC) $(CFLAGS) -O2 $$srcs -o $@.tmp $(LDLIBS) 2>/dev/null; then mv $@.tmp $@; echo "  $*: tier7 (-O2)"; \
+	else $(CC) $(CFLAGS) -O0 $$srcs -o $@.tmp $(LDLIBS) && mv $@.tmp $@ && echo "  $*: tier8 (-O0)"; fi
 
-layout: layout.h
-paint: stb_image.h
+$(PROGS): common/common.h
+bin/tokenize: tokenize/common/tokenize.h
+bin/cssom: cssom/common/cssom.h
+bin/tree: tree/common/tree.h
+bin/layout: layout/common/layout.h
+bin/render-tree: render-tree/common/render-tree.h
+bin/paint: paint/common/paint.h paint/stb_image.h
 
 clean:
-	rm -f $(PROGS) *.tmp
+	rm -rf bin */*.tmp *.tmp
 
 .PHONY: all clean

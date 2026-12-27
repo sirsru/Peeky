@@ -85,7 +85,7 @@ def put(scr, y, x, s, a):
             pass
 
 
-PIPELINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peeky-engine")
+PIPELINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peeky-engine", "bin")
 LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "log.txt")
 
 VERBOSE = False

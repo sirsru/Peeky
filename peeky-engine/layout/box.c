@@ -5,6 +5,8 @@
 
 #include "common/layout.h"
 
+float g_flex_override_w = 0.0f;
+
 LayoutBox *build_box(RenderNode *n, float x, float y, float avail_w) {
     prog_done++;
     progress_at(prog_done, prog_total);
@@ -12,6 +14,9 @@ LayoutBox *build_box(RenderNode *n, float x, float y, float avail_w) {
     box->node = n;
     box->children = NULL;
     box->child_count = 0;
+
+    float override_w = g_flex_override_w;
+    g_flex_override_w = 0.0f;
 
     box->display = node_display(n);
     if (box->display == DISPLAY_NONE) return box;
@@ -40,7 +45,7 @@ LayoutBox *build_box(RenderNode *n, float x, float y, float avail_w) {
     float p_r = parse_prop_f(n, "padding-right");
     float p_t = parse_prop_f(n, "padding-top");
     float p_b = parse_prop_f(n, "padding-bottom");
-    float w_prop = parse_len(n, "width", avail_w - m_l - m_r);
+    float w_prop = override_w > 0.0f ? override_w : parse_len(n, "width", avail_w - m_l - m_r);
     float h_prop = parse_len(n, "height", 0.0f);
     
     float content_w = avail_w - m_l - m_r - b_l - b_r - p_l - p_r;

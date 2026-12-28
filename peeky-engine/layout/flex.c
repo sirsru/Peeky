@@ -5,6 +5,112 @@
 
 #include "common/layout.h"
 
+static float longest_word_w(const char *t) {
+    if (!t) return 0.0f;
+    size_t best = 0, cur = 0;
+    for (const char *p = t;; p++) {
+        if (*p && *p != ' ') {
+            cur++;
+            continue;
+        }
+        if (cur > best) best = cur;
+        cur = 0;
+        if (!*p) break;
+    }
+    return g_css_per_cell * (float)best;
+}
+
+static int is_replaced_tag(RenderNode *n) {
+    return n->tag && (!strcmp(n->tag, "img") || !strcmp(n->tag, "input") ||
+                      !strcmp(n->tag, "textarea") || !strcmp(n->tag, "select"));
+}
+
+static float min_content(RenderNode *n) {
+    if (!n) return 0.0f;
+    if (!n->tag) return longest_word_w(n->text);
+    if (is_replaced_tag(n)) {
+        float w = parse_len(n, "width", 1e6f);
+        return w > 0.0f ? w : 0.0f;
+    }
+    float extras = parse_prop_f(n, "padding-left") + parse_prop_f(n, "padding-right") +
+                   parse_prop_f(n, "border-left-width") + parse_prop_f(n, "border-right-width") +
+                   parse_prop_f(n, "margin-left") + parse_prop_f(n, "margin-right");
+    float acc = 0.0f, best = 0.0f;
+    for (int i = 0; i < n->kid_n; i++) {
+        RenderNode *k = n->kids[i];
+        if (node_display(k) == DISPLAY_NONE) continue;
+        if (node_display(k) == DISPLAY_INLINE) {
+            acc += min_content(k);
+        } else {
+            if (acc > best) best = acc;
+            acc = 0.0f;
+            float kw = min_content(k);
+            if (kw > best) best = kw;
+        }
+    }
+    if (acc > best) best = acc;
+    return best + extras;
+}
+
+static float measure_content_w(RenderNode *k, float cw) {
+    LayoutBox *m = build_box(k, 0, 0, cw);
+    float nw = natural_width(m);
+    if (node_display(k) != DISPLAY_INLINE) {
+        float cnw = 0.0f;
+        for (size_t ci = 0; ci < m->child_count; ci++) {
+            float w = natural_width(m->children[ci]);
+            if (w > cnw) cnw = w;
+        }
+        nw = cnw;
+    }
+    free_layout_box(m);
+    return nw;
+}
+
+typedef struct {
+    RenderNode *k;
+    float base;    // base size
+    float extras;  // margin and padding and stuff
+    float min_w;   // minimum vro
+    float grow, shrink;
+    int basis_set;
+    LayoutBox *box;
+    float ih;
+} FlexItem;
+
+typedef struct { int start, end; } FlexLine;
+
+static void shrink_line(FlexItem *items, int start, int end, float overflow, int *frozen) {
+    for (int pass = 0; pass <= end - start + 2 && overflow > 0.05f; pass++) {
+        float scaled = 0.0f;
+        for (int a = start; a <= end; a++) {
+            if (frozen[a]) continue;
+            if (items[a].shrink <= 0.0f || items[a].base <= items[a].min_w) {
+                frozen[a] = 1;
+                continue;
+            }
+            scaled += items[a].shrink * items[a].base;
+        }
+        if (scaled <= 0.0f) break;
+        float removed = 0.0f;
+        int froze = 0;
+        for (int a = start; a <= end; a++) {
+            if (frozen[a]) continue;
+            float red = overflow * items[a].shrink * items[a].base / scaled;
+            float nb = items[a].base - red;
+            if (nb < items[a].min_w) {
+                nb = items[a].min_w;
+                frozen[a] = 1;
+                froze = 1;
+            }
+            removed += items[a].base - nb;
+            items[a].base = nb;
+        }
+        overflow -= removed;
+        if (!froze) break;
+    }
+}
+
 void layout_flex(LayoutBox *box, RenderNode *n, float cx, float cy,
                         float cw, float h_prop, float pt, float pb,
                         float bt, float bb) {
@@ -23,19 +129,31 @@ void layout_flex(LayoutBox *box, RenderNode *n, float cx, float cy,
         else if (!strcmp(ai, "flex-end") || !strcmp(ai, "end")) ait = 3;
     }
 
-    // parse gap properties
-    float gap = parse_len(n, "gap", cw);
-    float row_gap = parse_len(n, "row-gap", cw);
-    float col_gap = parse_len(n, "column-gap", cw);
-    if (row_gap == 0.0f) row_gap = gap;
-    if (col_gap == 0.0f) col_gap = gap;
+    float row_gap = 0.0f, col_gap = 0.0f;
+    const char *gv = node_prop(n, "gap");
+    if (gv) {
+        char *end;
+        float a = strtof(gv, &end);
+        if (end != gv) {
+            float b = a;
+            while (*end == ' ') end++;
+            char *end2;
+            float b2 = strtof(end, &end2);
+            if (end2 != end) b = b2;
+            row_gap = a;
+            col_gap = b;
+        }
+    }
+    if (node_prop(n, "row-gap")) row_gap = parse_len(n, "row-gap", cw);
+    if (node_prop(n, "column-gap")) col_gap = parse_len(n, "column-gap", cw);
 
-    // parse flex wrap
     const char *fw = node_prop(n, "flex-wrap");
-    int wrap = 0;
-    if (fw && (!strcmp(fw, "wrap") || !strcmp(fw, "wrap-reverse"))) wrap = 1;
+    int wrap = 0, wrap_rev = 0;
+    if (fw) {
+        if (!strcmp(fw, "wrap")) wrap = 1;
+        else if (!strcmp(fw, "wrap-reverse")) { wrap = 1; wrap_rev = 1; }
+    }
 
-    typedef struct { RenderNode *k; float w, h, grow; } FlexItem;
     FlexItem *items = NULL; int in = 0, icap = 0;
     LayoutBox **poskids = NULL; int pn = 0, pcap = 0;
     int i = 0;
@@ -50,124 +168,122 @@ void layout_flex(LayoutBox *box, RenderNode *n, float cx, float cy,
             i++;
             continue;
         }
+
+        float extras = parse_prop_f(k, "margin-left") + parse_prop_f(k, "margin-right") +
+                       parse_prop_f(k, "border-left-width") + parse_prop_f(k, "border-right-width") +
+                       parse_prop_f(k, "padding-left") + parse_prop_f(k, "padding-right");
         float kw = parse_len(k, "width", cw);
-        float kh = parse_len(k, "height", 0);
-        LayoutBox *m = build_box(k, 0, 0, cw);
-        float nw = natural_width(m), nh = natural_height(m);
-        float m_l = parse_prop_f(k, "margin-left");
-        float m_r = parse_prop_f(k, "margin-right");
-        if (kw == 0.0f && node_display(k) != DISPLAY_INLINE) {
-            float content_nw = 0.0f;
-            for (size_t ci = 0; ci < m->child_count; ci++) {
-                float cnw = natural_width(m->children[ci]);
-                if (cnw > content_nw) content_nw = cnw;
-            }
-            if (content_nw > 0.0f) nw = content_nw;
-        }
-        free_layout_box(m);
-        float w = kw > 0 ? kw : nw + m_l + m_r;
-        float h = kh > 0 ? kh : nh;
-        float gr = 0.0f;
+        const char *braw = node_prop(k, "flex-basis");
+        int basis_set = braw && strcmp(braw, "auto") && strcmp(braw, "content");
+        float base = basis_set ? parse_len(k, "flex-basis", cw)
+                               : (kw > 0.0f ? kw : measure_content_w(k, cw));
+        float min_w;
+        const char *mw = node_prop(k, "min-width");
+        if (mw && strcmp(mw, "auto"))
+            min_w = parse_len(k, "min-width", cw);
+        else
+            min_w = min_content(k); //automatic min size
+        float grow = 0.0f, shrink = 1.0f;
         const char *g = node_prop(k, "flex-grow");
-        if (g) gr = strtof(g, NULL);
+        if (g) grow = strtof(g, NULL);
+        const char *s = node_prop(k, "flex-shrink");
+        if (s) shrink = strtof(s, NULL);
+
         if (in >= icap) { icap = icap ? icap * 2 : 4;
             items = realloc(items, sizeof(FlexItem) * (size_t)icap); }
-        items[in] = (FlexItem){k, w, h, gr};
+        items[in] = (FlexItem){k, base, extras, min_w, grow, shrink, basis_set, NULL, 0.0f};
         in++;
         i++;
     }
 
-    typedef struct { int start, end; float total_w, grow_sum, max_h; } FlexLine;
     FlexLine *lines = NULL; int ln = 0, lcap = 0;
-
-    if (wrap && in > 0) {
+    if (in > 0) {
         int line_start = 0;
-        float line_w = 0.0f, line_grow = 0.0f, line_max_h = 0.0f;
+        float line_w = 0.0f; //outer sizes and gaps so far
         for (int a = 0; a < in; a++) {
-            float item_w = items[a].w;
-            float would_fit = line_w + item_w + (a > line_start ? col_gap : 0.0f);
-            if (a > line_start && would_fit > cw) {
-                // Start new line
+            float outer = items[a].base + items[a].extras;
+            float add = line_w > 0.0f ? col_gap + outer : outer;
+            if (line_w > 0.0f && wrap && line_w + add > cw) {
                 if (ln >= lcap) { lcap = lcap ? lcap * 2 : 4;
                     lines = realloc(lines, sizeof(FlexLine) * (size_t)lcap); }
-                lines[ln] = (FlexLine){line_start, a - 1, line_w, line_grow, line_max_h};
-                ln++;
+                lines[ln++] = (FlexLine){line_start, a - 1};
                 line_start = a;
-                line_w = item_w;
-                line_grow = items[a].grow;
-                line_max_h = items[a].h;
+                line_w = outer;
             } else {
-                line_w = would_fit;
-                line_grow += items[a].grow;
-                if (items[a].h > line_max_h) line_max_h = items[a].h;
+                line_w += add;
             }
         }
-        // last line
         if (ln >= lcap) { lcap = lcap ? lcap * 2 : 4;
             lines = realloc(lines, sizeof(FlexLine) * (size_t)lcap); }
-        lines[ln] = (FlexLine){line_start, in - 1, line_w, line_grow, line_max_h};
-        ln++;
-    } else {
-        // single line
-        if (in > 0) {
-            float total_w = 0.0f, grow_sum = 0.0f, max_h = 0.0f;
-            for (int a = 0; a < in; a++) {
-                total_w += items[a].w;
-                grow_sum += items[a].grow;
-                if (items[a].h > max_h) max_h = items[a].h;
-            }
-            if (ln >= lcap) { lcap = lcap ? lcap * 2 : 4;
-                lines = realloc(lines, sizeof(FlexLine) * (size_t)lcap); }
-            lines[ln] = (FlexLine){0, in - 1, total_w, grow_sum, max_h};
-            ln++;
-        }
+        lines[ln++] = (FlexLine){line_start, in - 1};
     }
 
+    int *frozen = calloc((size_t)(in > 0 ? in : 1), sizeof(int));
     float ypos = cy;
     float content_h = h_prop > 0.0f ? h_prop : 0.0f;
     float total_content_h = 0.0f;
 
-    for (int li = 0; li < ln; li++) {
-        FlexLine *line = &lines[li];
-        int line_count = line->end - line->start + 1;
-        float freespace = cw - line->total_w;
-        float xoff = 0.0f;
-        float line_gap = 0.0f;
+    for (int lidx = 0; lidx < ln; lidx++) {
+        FlexLine *line = &lines[wrap_rev ? ln - 1 - lidx : lidx];
+        int count = line->end - line->start + 1;
+        float line_avail = cw - col_gap * (float)(count - 1);
+        float total = 0.0f, grow_sum = 0.0f;
+        for (int a = line->start; a <= line->end; a++) {
+            total += items[a].base + items[a].extras;
+            grow_sum += items[a].grow;
+        }
 
-        if (line->grow_sum > 0.0f && freespace > 0.0f) {
-            //stupid chud free space
+        float fs = line_avail - total;
+        if (fs > 0.0f && grow_sum > 0.0f) {
             for (int a = line->start; a <= line->end; a++)
-                items[a].w += freespace * (items[a].grow / line->grow_sum);
-            freespace = 0.0f;
-        } else if (justify == 1) {
-            xoff = freespace / 2.0f;
-        } else if (justify == 2) {
-            xoff = freespace;
-        } else if (justify == 3 && line_count > 1) {
-            line_gap = freespace / (float)(line_count - 1);
+                items[a].base += fs * items[a].grow / grow_sum;
+        } else if (fs < 0.0f) {
+            memset(frozen, 0, sizeof(int) * (size_t)in);
+            shrink_line(items, line->start, line->end, -fs, frozen);
+        }
+
+        float free2 = line_avail; // free space vro
+        for (int a = line->start; a <= line->end; a++)
+            free2 -= items[a].base + items[a].extras;
+        float xoff = 0.0f;
+        float line_gap = col_gap;
+        if (grow_sum <= 0.0f && free2 > 0.0f) {
+            if (justify == 1) xoff = free2 / 2.0f;
+            else if (justify == 2) xoff = free2;
+            else if (justify == 3 && count > 1)
+                line_gap = col_gap + free2 / (float)(count - 1);
         }
 
         float cxpos = cx + xoff;
-        float line_h = line->max_h;
-        if (h_prop > 0.0f && ait == 0) line_h = content_h; // stretch
+        float line_h = 0.0f;
+        for (int a = line->start; a <= line->end; a++) {
+            g_flex_override_w = items[a].base;
+            LayoutBox *c = build_box(items[a].k, cxpos, ypos,
+                                     items[a].base + items[a].extras);
+            items[a].box = c;
+            float ih = c->bounds.height;
+            if (h_prop > 0.0f && ait == 0) { // stretch
+                ih = content_h;
+                c->bounds.height = content_h;
+            }
+            items[a].ih = ih;
+            if (ih > line_h) line_h = ih;
+            cxpos += items[a].base + items[a].extras;
+            if (a < line->end) cxpos += line_gap;
+        }
+        if (h_prop > 0.0f && ait == 0) line_h = content_h;
 
         for (int a = line->start; a <= line->end; a++) {
-            float ih = items[a].h;
-            if (h_prop > 0.0f && ait == 0) ih = content_h; // stretch
-            LayoutBox *c = build_box(items[a].k, cxpos, ypos, items[a].w);
-            c->bounds.height = ih;
             float iy = ypos;
-            if (ait == 1) iy = ypos;
-            else if (ait == 2) iy = ypos + (line_h - ih) / 2.0f;
-            else if (ait == 3) iy = ypos + line_h - ih;
-            shift_box(c, 0, iy - c->bounds.y);
-            push_child(box, c);
-            cxpos += items[a].w + (a < line->end ? (justify == 3 ? line_gap : col_gap) : 0.0f);
+            if (ait == 2) iy = ypos + (line_h - items[a].ih) / 2.0f;
+            else if (ait == 3) iy = ypos + line_h - items[a].ih;
+            shift_box(items[a].box, 0.0f, iy - items[a].box->bounds.y);
+            push_child(box, items[a].box);
         }
 
         ypos += line_h;
         total_content_h += line_h;
-        if (li < ln - 1) {
+        if (lidx < ln - 1) {
             ypos += row_gap;
             total_content_h += row_gap;
         }
@@ -184,5 +300,5 @@ void layout_flex(LayoutBox *box, RenderNode *n, float cx, float cy,
         push_child(box, poskids[a]);
         place_positioned(poskids[a], box);
     }
-    free(items); free(poskids); free(lines);
+    free(items); free(poskids); free(lines); free(frozen);
 }

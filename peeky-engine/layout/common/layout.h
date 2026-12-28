@@ -59,6 +59,7 @@ DisplayType node_display(RenderNode *n);
 //Nobody looking at my code anyways so might as well put some absolute bs in here
 
 extern float g_kx, g_ky;
+extern float g_flex_override_w;
 extern float g_css_per_cell;
 extern float g_viewport_h;
 extern int g_list_counter;

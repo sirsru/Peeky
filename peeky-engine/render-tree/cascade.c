@@ -142,11 +142,52 @@ static void expand_background(const char *val) {
     }
 }
 
+static int is_number_tok(const char *t) {
+    char *end;
+    strtof(t, &end);
+    return end != t && *end == '\0';
+}
+
+static void expand_flex(const char *val) {
+    char *v = xstrdup(val);
+    const char *tok[3] = {NULL, NULL, NULL};
+    int n = 0;
+    for (char *p = strtok(v, " \t"); p && n < 3; p = strtok(NULL, " \t"))
+        tok[n++] = p;
+
+    const char *grow = "1", *shrink = "1", *basis = "auto";
+    if (n == 1 && !strcmp(tok[0], "none")) {
+        grow = "0"; shrink = "0";
+    } else if (n == 1 && (!strcmp(tok[0], "initial") || !strcmp(tok[0], "unset"))) {
+        grow = "0";
+    } else if (n == 1 && !strcmp(tok[0], "auto")) {
+    } else {
+        int nums = 0;
+        basis = (n == 1 && is_number_tok(tok[0])) ||
+                (n == 2 && is_number_tok(tok[0]) && is_number_tok(tok[1])) ? "0%" : "0px";
+        for (int i = 0; i < n; i++) {
+            if (is_number_tok(tok[i])) {
+                if (nums == 0) grow = tok[i];
+                else if (nums == 1) shrink = tok[i];
+                else basis = "0px";
+                nums++;
+            } else {
+                basis = tok[i];
+            }
+        }
+    }
+    add_cand(0, 0, 0, "flex-grow", grow);
+    add_cand(0, 0, 0, "flex-shrink", shrink);
+    add_cand(0, 0, 0, "flex-basis", basis);
+    free(v);
+}
+
 static void expand_shorthand(const char *prop, const char *val) {
     if (!strcmp(prop, "margin")) expand_margin(val);
     else if (!strcmp(prop, "padding")) expand_padding(val);
     else if (!strcmp(prop, "border")) expand_border(val);
     else if (!strcmp(prop, "background")) expand_background(val);
+    else if (!strcmp(prop, "flex")) expand_flex(val);
     else if (!strcmp(prop, "border-top")) expand_border(val);
     else if (!strcmp(prop, "border-right")) expand_border(val);
     else if (!strcmp(prop, "border-bottom")) expand_border(val);
@@ -296,6 +337,7 @@ static void collect_inline(DomNode *e) {
         }
         if (!strcmp(prop, "margin") || !strcmp(prop, "padding") ||
             !strcmp(prop, "border") || !strcmp(prop, "background") ||
+            !strcmp(prop, "flex") ||
             !strcmp(prop, "border-top") || !strcmp(prop, "border-right") ||
             !strcmp(prop, "border-bottom") || !strcmp(prop, "border-left")) {
             expand_shorthand(prop, vs);
@@ -328,6 +370,7 @@ static void collect_cands(DomNode *e) {
             const char *val = r->decls[k].value;
             if (!strcmp(prop, "margin") || !strcmp(prop, "padding") ||
                 !strcmp(prop, "border") || !strcmp(prop, "background") ||
+                !strcmp(prop, "flex") ||
                 !strcmp(prop, "border-top") || !strcmp(prop, "border-right") ||
                 !strcmp(prop, "border-bottom") || !strcmp(prop, "border-left")) {
                 expand_shorthand(prop, val);

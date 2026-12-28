@@ -82,10 +82,10 @@
   - [ ] render gradient
   - [ ] multiple stacked backgrounds
   - [ ] 8-digit hex
-- [ ] `gap`, row-gap, column-gap in flexbox
-  - [ ] gap space counted
-  - [ ] row-gap between wrapped flex lines
-  - [ ] gap must not leak
+- [x] `gap`, row-gap, column-gap in flexbox
+  - [x] gap space counted
+  - [x] row-gap between wrapped flex lines
+  - [x] gap must not leak
 - [ ] `display: contents`
   - [ ] element generates no box
   - [ ] style inheritance passes through elements
@@ -110,11 +110,11 @@
 - [x] tables: tr/td/th, fixed and auto cell widths
 - [x] replaced boxes: img, input, textarea, select
 - [x] float, position, flex, grid (basic model)
-- [ ] flex sizing algorithm details
-  - [ ] `flex-basis: auto`
-  - [ ] grow and shrink respects factors and basis
-  - [ ] items clamp min-content size by default
-  - [ ] `flex-wrap: wrap`
+- [x] flex sizing algorithm details
+  - [x] `flex-basis: auto`
+  - [x] grow and shrink respects factors and basis
+  - [x] items clamp min-content size by default
+  - [x] `flex-wrap: wrap`
 - [ ] basic width measurement
   - [ ] max-content width, min-content width
   - [ ] inline text

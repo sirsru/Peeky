@@ -90,11 +90,17 @@
   - [ ] element generates no box
   - [ ] style inheritance passes through elements
   - [ ] works with flex/grid parents
-- [ ] grid track syntax
-  - [ ] `repeat(N, tracks)` expansion
-  - [ ] `auto-fit` / `auto-fill` 
-  - [ ] `minmax(min, max)` 
-  - [ ] fr distributes leftover space equally
+- [x] grid track syntax
+  - [x] `repeat(N, tracks)` expansion
+  - [x] `auto-fit` / `auto-fill` 
+  - [x] `minmax(min, max)` 
+  - [x] fr distributes leftover space equally
+- [x] `grid-column` placement
+  - [x] `span N` with auto flow
+  - [x] start/end lines, negative from end
+  - [ ] `grid-row`
+- [ ] `calc()` inside track lists (`repeat(4, calc(var(--tileSize) / 2))`)
+- [ ] grid `gap` (row-gap between grid tracks)
 - [ ] negative margins
   - [ ] block layout
   - [ ] inline/flex

@@ -66,7 +66,7 @@ extern int g_list_counter;
 extern int g_li_ordinal;
 extern int g_list_is_ol;
 
-typedef struct { float v; int is_rel; int is_pct; } Track;
+typedef struct { float v; int is_rel; int is_pct; float min_v; } Track;
 
 void tmp_node_track(RenderNode *n);
 void tmp_nodes_free(void);
@@ -88,7 +88,7 @@ FloatType node_float(RenderNode *n);
 int is_flex(RenderNode *n);
 int is_grid(RenderNode *n);
 
-int parse_track_list(const char *s, Track **out);
+int parse_track_list(const char *s, float avail, Track **out);
 void split_tracks(float total, Track *tr, int n, float **out);
 LayoutBox *build_frameset_box(RenderNode *n, float x, float y, float w, float h);
 
